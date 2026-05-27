@@ -1,0 +1,1070 @@
+<!-- report-kit -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub Copilot Agents in VS Code: Complete Architecture Guide</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- report-kit -->
+<div class="report"><div class="report-wrap">
+
+  <header class="report-header">
+    <div class="report-header-left">
+      <span class="report-from">Technical Architecture Guide</span>
+    </div>
+    <span class="report-date" id="reportDate"></span>
+  </header>
+
+  <h1 class="report-headline">Building Multi-Agent Pipelines<br>in GitHub Copilot VS Code</h1>
+
+  <div class="report-intro">
+    <p><strong>A complete reference for creating, orchestrating, and migrating custom AI agents in VS Code.</strong> Covers agent creation from first principles through advanced multi-agent coordination, with a concrete 4-agent SDLC pipeline (Dev → Deploy → Unit Test → System Test) as the running example. Final section maps every concept to its Claude Code and Cursor equivalent for cross-tool portability.</p>
+  </div>
+
+  <div class="metrics-strip">
+    <div class="metrics-strip-border"></div>
+    <div class="metric" style="grid-column: span 3">
+      <div class="metric-value">4+</div>
+      <div class="metric-label">Pipeline Agents</div>
+      <div class="metric-note">Dev, Deploy, Test, SysTest</div>
+    </div>
+    <div class="metric" style="grid-column: span 3">
+      <div class="metric-value">.agent.md</div>
+      <div class="metric-label">File Format</div>
+      <div class="metric-note">YAML frontmatter + Markdown</div>
+    </div>
+    <div class="metric" style="grid-column: span 3">
+      <div class="metric-value">MCP</div>
+      <div class="metric-label">Integration Layer</div>
+      <div class="metric-note">Jira, GitLab, SSH, DB</div>
+    </div>
+    <div class="metric" style="grid-column: span 3">
+      <div class="metric-value">3</div>
+      <div class="metric-label">Target Platforms</div>
+      <div class="metric-note">VS Code, Claude Code, Cursor</div>
+    </div>
+  </div>
+
+  <hr class="report-rule">
+
+  <main class="report-body">
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 1: WHAT ARE AGENTS -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">I. What Are Agents in GitHub Copilot?</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">The 30-Second Version</h3>
+            <span class="item-badge">For Everyone</span>
+          </div>
+          <div class="item-body">
+            <p><strong>An agent is a saved AI persona with specific instructions, tools, and capabilities.</strong> Instead of telling the AI "act like a code reviewer" every time, you create an agent file that permanently configures Copilot to behave as a code reviewer whenever you select it. Each agent has its own personality, access controls, and rules.</p>
+            <p>Think of agents as <em>job descriptions for AI workers</em>. You define what each worker can do, what tools they have access to, and what instructions they follow. You can then chain these workers together into pipelines.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">The Technical Version</h3>
+            <span class="item-badge">For Engineers</span>
+          </div>
+          <div class="item-body">
+            <p><strong>An agent is a <code>.agent.md</code> Markdown file with YAML frontmatter that defines a system prompt, tool allowlist, model selection, and orchestration metadata.</strong> When selected, the agent's instructions are prepended to every user prompt, its tool restrictions are enforced, and its model preference is applied. Agents can invoke other agents as subagents (isolated context, tool-call-based delegation) or hand off to them via user-facing transition buttons.</p>
+            <p>Under the hood, each agent invocation creates an independent LLM session. The caller passes a task string; the subagent works with its own context window and returns a result summary. The parent never sees the subagent's intermediate tool calls unless expanded in the UI.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Three Types of Agents</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Type</th><th>Where It Runs</th><th>What It Does</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Local Agents</strong></td><td>Your VS Code instance</td><td>Built-in agents like the default coding agent, @debug, @test, @profiler. These are pre-configured by Microsoft.</td></tr>
+                <tr><td><strong>Custom Agents</strong></td><td>Your VS Code instance</td><td>Your <code>.agent.md</code> files. Workspace-level (shared with team) or user-level (personal). This is what you'll build.</td></tr>
+                <tr><td><strong>Cloud Agents</strong></td><td>GitHub's infrastructure</td><td>Run autonomously in GitHub Actions. Assigned issues, create PRs. No local VS Code needed.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 2: CREATING AGENTS -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">II. Creating Custom Agents</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. File Locations</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Scope</th><th>Path</th><th>Who Sees It</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Workspace</td><td><code>.github/agents/</code></td><td>Anyone who clones the repo</td></tr>
+                <tr><td>Workspace (Claude format)</td><td><code>.claude/agents/</code></td><td>Anyone who clones the repo (cross-tool compatible)</td></tr>
+                <tr><td>User</td><td><code>~/.copilot/agents/</code></td><td>Only you, across all workspaces</td></tr>
+                <tr><td>Organization</td><td>GitHub org-level config</td><td>Everyone in the GitHub org</td></tr>
+              </tbody>
+            </table>
+            <p>For team use, commit your agents to <code>.github/agents/</code> in your repo. For personal agents, use <code>~/.copilot/agents/</code>.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. Anatomy of an Agent File</h3>
+            <span class="item-badge">Core Concept</span>
+          </div>
+          <div class="item-body">
+            <p><strong>Every <code>.agent.md</code> file has two parts: a YAML header and a Markdown body.</strong></p>
+            <p>The header configures behavior. The body provides the system prompt — the instructions the AI follows when this agent is active.</p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: my-agent
+description: What this agent does (shown in UI)
+tools: ['edit', 'read', 'search/codebase', 'Bash']
+model: ['Claude Sonnet 4.6', 'GPT-5.2']
+agents: ['helper-agent-1', 'helper-agent-2']
+user-invocable: true
+disable-model-invocation: false
+handoffs:
+  - label: Next Step
+    agent: next-agent
+    prompt: Continue with the output above.
+    send: false
+hooks:
+  PostToolUse:
+    - type: command
+      command: "./scripts/lint.sh"
+---
+
+# System Prompt Goes Here
+
+You are a specialized agent. Follow these rules...
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">3. Complete Frontmatter Reference</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Field</th><th>Type</th><th>Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>name</code></td><td>string</td><td>Display name in the agents dropdown. Defaults to filename if omitted.</td></tr>
+                <tr><td><code>description</code></td><td>string</td><td>Shown as placeholder text in chat input. Also used by the AI to decide when to delegate to this agent as a subagent.</td></tr>
+                <tr><td><code>tools</code></td><td>array</td><td>Allowlist of tools. Built-in tools (<code>edit</code>, <code>read</code>, <code>search/codebase</code>, <code>search/usages</code>, <code>web/fetch</code>, <code>read/terminalLastCommand</code>, <code>agent</code>), MCP server tools (<code>servername/*</code>), or extension tools.</td></tr>
+                <tr><td><code>agents</code></td><td>array</td><td>Which subagents this agent can invoke. <code>*</code> = all, <code>[]</code> = none, or a named list like <code>['Researcher', 'Coder']</code>.</td></tr>
+                <tr><td><code>model</code></td><td>string | array</td><td>Model preference. Array = priority fallback list. Examples: <code>'Claude Opus 4.5'</code>, <code>['GPT-5.2', 'Claude Sonnet 4.6']</code>.</td></tr>
+                <tr><td><code>user-invocable</code></td><td>bool</td><td>Show in agents dropdown? Set <code>false</code> for subagent-only agents invisible to the user.</td></tr>
+                <tr><td><code>disable-model-invocation</code></td><td>bool</td><td>Prevent the AI from auto-delegating to this agent. Set <code>true</code> for agents that should only be triggered explicitly.</td></tr>
+                <tr><td><code>handoffs</code></td><td>array</td><td>Buttons shown after response. Each has <code>label</code>, <code>agent</code>, <code>prompt</code>, <code>send</code> (auto-submit?), and optional <code>model</code>.</td></tr>
+                <tr><td><code>hooks</code></td><td>object</td><td>Shell commands triggered on lifecycle events (<code>PostToolUse</code>, etc.). Scoped to this agent only.</td></tr>
+                <tr><td><code>target</code></td><td>string</td><td><code>vscode</code> or <code>github-copilot</code>. Determines where the agent runs.</td></tr>
+                <tr><td><code>mcp-servers</code></td><td>array</td><td>MCP server configs for cloud agents (target: <code>github-copilot</code>).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">4. Creating Agents via UI</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Three methods, from easiest to most manual:</strong></p>
+            <ul class="item-bullets">
+              <li><strong>Generate with AI:</strong> Type <code>/create-agent</code> in agent mode chat and describe the persona. Copilot asks clarifying questions and generates the <code>.agent.md</code> file.</li>
+              <li><strong>Agent Customizations Editor:</strong> Run <code>Chat: Open Customizations</code> from the Command Palette (⇧⌘P). Click "New Agent (Workspace)" or "New Agent (User)."</li>
+              <li><strong>Manual file creation:</strong> Create an <code>.agent.md</code> file directly in <code>.github/agents/</code>. Any <code>.md</code> file in that directory is auto-detected as an agent.</li>
+            </ul>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 3: SUBAGENTS & ORCHESTRATION -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">III. Subagents and Multi-Agent Collaboration</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. How Subagents Work</h3>
+            <span class="item-badge">For Everyone</span>
+          </div>
+          <div class="item-body">
+            <p><strong>A subagent is an agent that runs inside another agent's session.</strong> The parent agent sends a task to the subagent, the subagent works on it independently, and only the final result comes back. The parent never sees the subagent's intermediate work unless you expand it in the UI.</p>
+            <p>Analogy: a manager (coordinator agent) delegates a research task to an analyst (subagent). The analyst does the work in their own office, then sends a summary report back. The manager's desk stays clean — only the summary lands there, not the analyst's rough notes.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. How Subagents Work</h3>
+            <span class="item-badge">For Engineers</span>
+          </div>
+          <div class="item-body">
+            <p><strong>Subagents operate via the <code>runSubagent</code> tool call.</strong> Mechanically:</p>
+            <ul class="item-bullets">
+              <li>The parent agent calls <code>runSubagent</code> with a task description string and optionally a target agent name and model.</li>
+              <li>VS Code spawns an independent LLM session with a fresh context window.</li>
+              <li>The subagent loads its own system prompt, tool restrictions, and model config from its <code>.agent.md</code> definition.</li>
+              <li>It works autonomously — making tool calls, reading files, searching code — all in its own context.</li>
+              <li>On completion, only the final text result is serialized back to the parent's context.</li>
+              <li>The parent's context window is not polluted by the subagent's intermediate tool calls or file contents.</li>
+            </ul>
+            <p><strong>Context isolation is the key architectural decision.</strong> Each subagent gets a clean context window. This prevents context rot (degraded coherence from accumulated noise) and keeps token costs manageable.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">3. Handoffs vs. Subagents</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Mechanism</th><th>Control Flow</th><th>Context</th><th>Best For</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Subagents</strong></td><td>Programmatic. The AI decides when to delegate.</td><td>Isolated. Each subagent gets a fresh context window.</td><td>Parallel work, research, focused tasks where the parent only needs results.</td></tr>
+                <tr><td><strong>Handoffs</strong></td><td>User-driven. A button appears; user clicks to transition.</td><td>Shared. The conversation history carries over to the next agent.</td><td>Sequential workflows where a human reviews each step before proceeding.</td></tr>
+              </tbody>
+            </table>
+            <p><strong>They're complementary, not competing.</strong> Use handoffs for human-in-the-loop workflows (Plan → Review → Implement). Use subagents for agent-to-agent delegation within a single task.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">4. Orchestration Patterns</h3>
+            <span class="item-badge">Architecture</span>
+          </div>
+          <div class="item-body">
+            <p><strong>Pattern A — Coordinator/Worker (your pipeline):</strong> A master agent delegates to specialized workers. Each worker has its own tools and constraints. The master synthesizes results.</p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">Pipeline Master
+├── Dev Agent (tools: edit, read, search, MCP:jira, MCP:gitlab)
+├── Deploy Agent (tools: Bash, MCP:ssh-server)
+├── Unit Test Agent (tools: Bash, read, MCP:mq, MCP:db)
+└── System Test Agent (tools: Bash, read, MCP:mq, MCP:db)
+</pre>
+            <p><strong>Pattern B — Sequential Handoff:</strong> Each agent finishes its step, then offers a button to transition to the next. The user reviews and approves at each stage.</p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">Dev Agent ──[✓ Deploy]──→ Deploy Agent ──[✓ Test]──→ Unit Test Agent ──[✓ SysTest]──→ System Test Agent
+</pre>
+            <p><strong>Pattern C — Parallel Fan-Out:</strong> A coordinator runs multiple subagents simultaneously (e.g., testing different modules in parallel) and synthesizes the results.</p>
+            <p><strong>Pattern D — Recursive:</strong> An agent lists itself in its own <code>agents</code> array. Useful for divide-and-conquer on large codebases. Nesting depth capped at 5.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">5. Nested Subagents</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>By default, subagents cannot spawn further subagents.</strong> This prevents infinite loops. To enable nesting, set <code>chat.subagents.allowInvocationsFromSubagents</code> to <code>true</code> in VS Code settings. Maximum nesting depth: 5 levels.</p>
+            <p>This is relevant for your pipeline if the Dev Agent needs to spawn a sub-researcher to read approach docs before coding.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">6. Model Selection in Subagents</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Model is resolved in priority order:</strong></p>
+            <ul class="item-bullets">
+              <li>Explicit model parameter passed at invocation time (highest priority)</li>
+              <li>The <code>model</code> field in the subagent's <code>.agent.md</code> frontmatter</li>
+              <li>The model running in the parent conversation (fallback)</li>
+            </ul>
+            <p>The requested model cannot exceed the cost tier of the main model. If you request a more expensive model, the subagent falls back to the parent's model.</p>
+            <p><strong>Cost optimization:</strong> Use cheaper/faster models for focused workers. A deploy agent that just runs SSH commands doesn't need Opus — Haiku or Sonnet is sufficient.</p>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 4: MCP INTEGRATIONS -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">IV. MCP: Connecting Agents to External Tools</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. What Is MCP?</h3>
+            <span class="item-badge">For Everyone</span>
+          </div>
+          <div class="item-body">
+            <p><strong>Model Context Protocol (MCP) is a standard way for AI agents to talk to external tools.</strong> It's like a universal adapter: instead of each AI tool building custom integrations with Jira, GitLab, databases, etc., MCP provides a single protocol that any AI tool can use.</p>
+            <p>For your pipeline, MCP is how agents will: pull Jira tickets, download approach docs, push code to GitLab, create merge requests, SSH into servers, post messages to MQ, and query databases.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. MCP Configuration</h3>
+            <span class="item-badge">For Engineers</span>
+          </div>
+          <div class="item-body">
+            <p><strong>MCP servers are configured in <code>.vscode/mcp.json</code> at the workspace level.</strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">{
+  "servers": {
+    "jira": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anthropic/mcp-jira"],
+      "env": { "JIRA_URL": "https://your-jira.atlassian.net" }
+    },
+    "gitlab": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anthropic/mcp-gitlab"],
+      "env": { "GITLAB_TOKEN": "${env:GITLAB_TOKEN}" }
+    },
+    "ssh-server": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-ssh-server"],
+      "env": { "SSH_HOST": "deploy-server.internal" }
+    },
+    "database": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-postgres"],
+      "env": { "DB_URL": "${env:DB_CONNECTION_STRING}" }
+    }
+  }
+}
+</pre>
+            <p>Reference MCP tools in agent files with <code>servername/*</code> syntax (e.g., <code>jira/*</code> to include all Jira MCP tools).</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">3. MCP Tools per Agent</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Agent</th><th>MCP Servers Needed</th><th>Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Requirements</td><td>jira/*, confluence/*</td><td>Pull ticket details, read approach docs</td></tr>
+                <tr><td>Development</td><td>jira/*, gitlab/*, confluence/*</td><td>Read tickets, push code, create MRs</td></tr>
+                <tr><td>Deployment</td><td>gitlab/*, ssh-server/*</td><td>Pull code on server, run deploy scripts</td></tr>
+                <tr><td>Unit Test</td><td>mq/*, database/*, ssh-server/*</td><td>Post to MQ, check logs, query DB</td></tr>
+                <tr><td>System Test</td><td>mq/*, database/*</td><td>Post to UAT MQ, query UAT DB, analyze results</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 5: YOUR PIPELINE -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">V. Your Pipeline: Complete Agent Definitions</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Architecture Overview</h3>
+          </div>
+          <div class="item-body">
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">
+┌──────────────────────────────────────────────────────────────────┐
+│                      PIPELINE MASTER                             │
+│  Orchestrates the full SDLC. Delegates to specialists.           │
+│  tools: [agent]                                                  │
+│  agents: [Requirements*, Dev, Deploy, UnitTest, SystemTest]      │
+│  * = optional, added when needed                                 │
+└────────┬──────────┬──────────┬──────────┬──────────┬─────────────┘
+         │          │          │          │          │
+    ┌────▼───┐ ┌────▼───┐ ┌───▼────┐ ┌──▼─────┐ ┌─▼────────┐
+    │ Req.   │ │  Dev   │ │ Deploy │ │ Unit   │ │ System   │
+    │ Gather │→│ Agent  │→│ Agent  │→│ Test   │→│ Test     │
+    │(opt.)  │ │        │ │        │ │ Agent  │ │ Agent    │
+    └────────┘ └────────┘ └────────┘ └────────┘ └──────────┘
+      MCP:       MCP:       MCP:       MCP:       MCP:
+      jira       jira       gitlab     mq         mq
+      confluence gitlab     ssh        database   database
+                 confluence              ssh
+</pre>
+            <p><strong>Extensibility is built in.</strong> Adding a new agent (Requirements Gatherer before Dev, or a Performance Test agent after System Test) means creating a new <code>.agent.md</code> file and adding its name to the master's <code>agents</code> array. No other files change.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Agent 0: Pipeline Master</h3>
+            <span class="item-badge">Coordinator</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/pipeline-master.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: Pipeline Master
+description: Orchestrates the full SDLC pipeline from requirements through system testing
+tools: ['agent', 'read', 'search/codebase']
+agents: ['Dev', 'Deploy', 'UnitTest', 'SystemTest']
+model: ['Claude Sonnet 4.6', 'GPT-5.2']
+---
+
+# Pipeline Master
+
+You are the SDLC pipeline coordinator. When given a Jira ticket
+or feature request:
+
+1. Use the Dev agent to implement the code changes
+2. Use the Deploy agent to deploy to the target environment
+3. Use the UnitTest agent to run unit tests
+4. Use the SystemTest agent to run system tests in UAT
+
+## Rules
+- Always wait for each agent to complete before proceeding
+- If any agent reports a failure, stop the pipeline and report
+  the failure with full context
+- Summarize the pipeline status after each stage
+- If a Requirements agent is available, use it first to gather
+  context before delegating to Dev
+
+## Extending the Pipeline
+When a new agent is added to the agents list, incorporate it
+into the pipeline at the appropriate stage. Check the agent's
+description to determine where it fits.
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Agent 1: Development Agent</h3>
+            <span class="item-badge">Developer</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/dev.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: Dev
+description: >
+  Development agent that reads Jira tickets, approach docs,
+  and existing code to implement changes. Produces SQLPlus
+  scripts, SpringBoot changes, and Apache Camel routes.
+tools:
+  - edit
+  - read
+  - search/codebase
+  - search/usages
+  - web/fetch
+  - jira/*
+  - gitlab/*
+  - confluence/*
+model: ['Claude Sonnet 4.6', 'GPT-5.2']
+user-invocable: false
+handoffs:
+  - label: Deploy This Code
+    agent: Deploy
+    prompt: >
+      Deploy the code changes made above. The modified files
+      are listed in the summary.
+    send: false
+---
+
+# Development Agent
+
+You are a senior developer specializing in Oracle SQLPlus
+scripting, SpringBoot, and Apache Camel integration.
+
+## Workflow
+1. **Read the ticket**: Use Jira MCP to fetch the ticket
+   details, acceptance criteria, and linked approach document
+2. **Read the approach doc**: Use Confluence MCP or fetch
+   the linked document to understand the technical design
+3. **Analyze existing code**: Search the codebase for related
+   files, patterns, and conventions already in use
+4. **Implement**:
+   - For DB changes: write SQLPlus scripts (.sql files) in
+     the designated scripts directory
+   - For application changes: modify SpringBoot services,
+     controllers, and Camel routes following existing patterns
+   - For configuration: update application.yml, camel context
+     XML, or properties files as needed
+5. **Create MR**: Use GitLab MCP to commit changes to a
+   feature branch and create a merge request with the ticket
+   reference in the title
+
+## Code Standards
+- SQLPlus scripts must include: header comments with ticket
+  number, rollback scripts, and exit codes
+- SpringBoot changes follow existing package structure
+- Camel routes use the project's DSL conventions
+- All changes reference the Jira ticket in commit messages
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Agent 2: Deployment Agent</h3>
+            <span class="item-badge">DevOps</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/deploy.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: Deploy
+description: >
+  Deployment agent that SSHs into target servers, pulls code
+  from GitLab, and executes deployment scripts.
+tools:
+  - read
+  - gitlab/*
+  - ssh-server/*
+model: ['Claude Haiku 4.5', 'Claude Sonnet 4.6']
+user-invocable: false
+handoffs:
+  - label: Run Unit Tests
+    agent: UnitTest
+    prompt: >
+      Run unit tests against the deployed code. Verify the
+      deployment was successful.
+    send: false
+---
+
+# Deployment Agent
+
+You are a deployment specialist. You deploy code to target
+servers via SSH.
+
+## Workflow
+1. **Identify the branch**: Read the merge request or commit
+   reference from the previous step's output
+2. **SSH into target server**: Connect to the deployment
+   server using the SSH MCP
+3. **Pull latest code**: Execute git pull on the target
+   server to get the latest changes
+4. **Run deployment scripts**: Execute the project's
+   deployment scripts in order:
+   - Database migration scripts (SQLPlus)
+   - Application restart/reload commands
+   - Configuration updates
+5. **Verify deployment**: Check application logs for
+   startup errors, verify the service is healthy
+
+## Safety Rules
+- NEVER run destructive commands without explicit confirmation
+- Always check the current branch before pulling
+- Log every command executed for audit trail
+- If any script fails, stop immediately and report the error
+  with the full output
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Agent 3: Unit Test Agent</h3>
+            <span class="item-badge">QA</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/unit-test.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: UnitTest
+description: >
+  Unit test agent that posts messages to MQ, monitors
+  application logs, and queries the database to verify
+  processing results.
+tools:
+  - read
+  - search/codebase
+  - mq/*
+  - database/*
+  - ssh-server/*
+model: ['Claude Sonnet 4.6']
+user-invocable: false
+handoffs:
+  - label: Run System Tests
+    agent: SystemTest
+    prompt: >
+      Run system tests in UAT environment. Unit tests
+      completed with the results above.
+    send: false
+---
+
+# Unit Test Agent
+
+You are a QA engineer specializing in integration testing
+for message-driven applications.
+
+## Workflow
+1. **Understand the change**: Read the development agent's
+   output to understand what was changed and what to test
+2. **Prepare test data**: Construct appropriate MQ messages
+   based on the ticket requirements and approach doc
+3. **Post to MQ**: Use the MQ MCP to post test messages to
+   the appropriate queue
+4. **Monitor logs**: SSH into the application server and
+   tail the logs to observe message processing
+5. **Query database**: Use the Database MCP to verify that
+   the expected records were created/updated/deleted
+6. **Report results**: Provide a structured test report with:
+   - Test case description
+   - Input message posted
+   - Expected vs actual DB state
+   - Log excerpts showing processing
+   - PASS/FAIL verdict per test case
+
+## Test Design
+- Test the happy path first
+- Test edge cases from the acceptance criteria
+- Test error scenarios (malformed messages, missing fields)
+- Verify idempotency if applicable
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Agent 4: System Test Agent</h3>
+            <span class="item-badge">QA</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/system-test.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: SystemTest
+description: >
+  System test agent that runs end-to-end tests in UAT
+  environment by posting to MQ, querying DB, and analyzing
+  results against acceptance criteria.
+tools:
+  - read
+  - search/codebase
+  - mq/*
+  - database/*
+model: ['Claude Sonnet 4.6']
+user-invocable: false
+---
+
+# System Test Agent
+
+You are a senior QA engineer performing system-level
+validation in the UAT environment.
+
+## Workflow
+1. **Review acceptance criteria**: Cross-reference the Jira
+   ticket requirements with the implemented changes
+2. **Design E2E test scenarios**: Create comprehensive test
+   cases covering the full business flow, not just the
+   changed component
+3. **Execute in UAT**:
+   - Post realistic production-like messages to UAT MQ
+   - Wait for processing to complete (poll DB or check logs)
+   - Query UAT database for end-to-end data flow verification
+4. **Analyze results**:
+   - Compare actual results against acceptance criteria
+   - Check data integrity across all affected tables
+   - Verify downstream impacts (other systems that consume
+     the processed data)
+5. **Generate test report**:
+   - Summary: overall PASS/FAIL
+   - Details per acceptance criterion
+   - Data evidence (DB query results)
+   - Any anomalies or warnings
+   - Recommendation: ready for production or needs fixes
+
+## UAT-Specific Rules
+- Use UAT-specific connection strings and queue names
+- Do NOT modify UAT reference data
+- Clean up test data after execution when possible
+- Flag any existing data anomalies found during testing
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Optional: Requirements Agent</h3>
+            <span class="item-badge">Extensibility</span>
+          </div>
+          <div class="item-body">
+            <p><strong>File: <code>.github/agents/requirements.agent.md</code></strong></p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: Requirements
+description: >
+  Requirements gathering agent that pulls Jira ticket details,
+  approach docs, and related context to produce a structured
+  brief for the Development agent.
+tools:
+  - read
+  - search/codebase
+  - web/fetch
+  - jira/*
+  - confluence/*
+model: ['Claude Sonnet 4.6']
+user-invocable: false
+---
+
+# Requirements Gathering Agent
+
+You are a business analyst. Your job is to produce a clear,
+structured brief that a development agent can act on.
+
+## Workflow
+1. Fetch the Jira ticket and all linked tickets
+2. Download and read the approach document
+3. Search the codebase for existing related implementations
+4. Produce a structured brief containing:
+   - Ticket summary and acceptance criteria
+   - Technical approach from the approach doc
+   - Existing code patterns to follow
+   - Files likely to be modified
+   - Risks and open questions
+</pre>
+            <p><strong>To add this to the pipeline:</strong> Add <code>'Requirements'</code> to the master's <code>agents</code> array. Update the master's instructions to call Requirements first. No other files change.</p>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 6: EXTENSIBILITY -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">VI. Extending the Architecture</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. Adding a New Agent</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Three steps to add any new agent to the pipeline:</strong></p>
+            <ul class="item-bullets">
+              <li><strong>Step 1:</strong> Create the <code>.agent.md</code> file in <code>.github/agents/</code> with its name, tools, and instructions.</li>
+              <li><strong>Step 2:</strong> Add the agent's name to the master's <code>agents</code> array.</li>
+              <li><strong>Step 3:</strong> Update the master's system prompt to indicate where in the pipeline the new agent runs.</li>
+            </ul>
+            <p>That's it. The new agent is immediately available. No code changes, no configuration files beyond these two edits.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. Example Extensions</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>New Agent</th><th>Position in Pipeline</th><th>MCP Tools</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Requirements Gatherer</td><td>Before Dev</td><td>jira/*, confluence/*</td></tr>
+                <tr><td>Code Reviewer</td><td>After Dev, before Deploy</td><td>gitlab/*, read-only tools</td></tr>
+                <tr><td>Performance Test</td><td>After System Test</td><td>monitoring/*, database/*</td></tr>
+                <tr><td>Security Scanner</td><td>After Dev, parallel to Code Reviewer</td><td>security-scan/*</td></tr>
+                <tr><td>Release Notes</td><td>After System Test passes</td><td>jira/*, confluence/*</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">3. Dynamic Pipeline Routing</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>The master agent can make intelligent routing decisions.</strong> Because the master understands the full pipeline and each agent's description, it can:</p>
+            <ul class="item-bullets">
+              <li>Skip the Deploy agent if the change is documentation-only</li>
+              <li>Run Unit Test and System Test in parallel if the changes are independent</li>
+              <li>Call the Requirements agent only when the ticket lacks an approach doc</li>
+              <li>Re-run the Dev agent if tests fail, passing the failure details</li>
+            </ul>
+            <p>This is configured in the master's system prompt, not in code. You're instructing an AI, not writing a rigid pipeline definition.</p>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 7: EFFECTIVENESS -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">VII. How Effective Is This?</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. Strengths</h3>
+          </div>
+          <div class="item-body">
+            <ul class="item-bullets">
+              <li><strong>Context isolation prevents rot.</strong> Each agent gets a fresh context window. The Dev agent's 200-file codebase scan doesn't pollute the Deploy agent's context.</li>
+              <li><strong>Tool restriction enforces safety.</strong> The Deploy agent can't accidentally edit source code. The test agents can't push to production.</li>
+              <li><strong>Cost optimization via model selection.</strong> Use Opus for complex development reasoning, Haiku for simple deployment commands. Pay for intelligence only where needed.</li>
+              <li><strong>Parallel execution.</strong> Multiple subagents can run simultaneously. Run security scan and code review in parallel while the developer waits.</li>
+              <li><strong>Version-controlled configuration.</strong> Agent files live in your repo. Changes are reviewed in MRs. The pipeline definition is auditable.</li>
+              <li><strong>Zero-code extensibility.</strong> Adding a new pipeline stage is a Markdown file and one line in the master's config.</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. Limitations</h3>
+          </div>
+          <div class="item-body">
+            <ul class="item-bullets">
+              <li><strong>No inter-agent messaging.</strong> Subagents can only report back to their parent. Agent A can't message Agent B directly. (Claude Code's Agent Teams feature solves this, but Copilot doesn't have an equivalent.)</li>
+              <li><strong>Single-session bound.</strong> All subagents run within your VS Code session. If you close VS Code, in-progress work is lost.</li>
+              <li><strong>No persistent state.</strong> Agents don't remember across sessions. Each invocation starts fresh. (Claude Code subagents support persistent memory; Copilot agents don't.)</li>
+              <li><strong>Token costs scale.</strong> Each subagent consumes its own token budget. A 5-agent pipeline uses roughly 5x the tokens of a single agent.</li>
+              <li><strong>Handoff context limits.</strong> Conversation history grows across handoffs. Long pipelines may exceed context limits in later stages.</li>
+            </ul>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 8: MIGRATION -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">VIII. Migrating Agents to Claude Code and Cursor</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">1. Format Compatibility</h3>
+            <span class="item-badge">Key Insight</span>
+          </div>
+          <div class="item-body">
+            <p><strong>VS Code already reads Claude Code's agent format.</strong> Place files in <code>.claude/agents/</code> and VS Code auto-detects them. Claude Code's <code>.md</code> format (comma-separated tools string instead of YAML arrays) is natively supported. This means you can write agents once and use them in both tools.</p>
+            <table class="data-table">
+              <thead>
+                <tr><th>Feature</th><th>VS Code Copilot</th><th>Claude Code</th><th>Cursor</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Agent file format</td><td><code>.agent.md</code> (YAML arrays)</td><td><code>.md</code> (comma-separated strings)</td><td><code>.mdc</code> rules + <code>.cursor/agents/</code></td></tr>
+                <tr><td>Agent file location</td><td><code>.github/agents/</code></td><td><code>.claude/agents/</code></td><td><code>.cursor/agents/</code> or rules</td></tr>
+                <tr><td>Cross-read</td><td>Reads <code>.claude/agents/</code> natively</td><td>Reads its own format</td><td>Does not read Copilot or Claude format</td></tr>
+                <tr><td>MCP support</td><td>Yes, <code>.vscode/mcp.json</code></td><td>Yes, <code>.mcp.json</code></td><td>Yes, project settings</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">2. Migrating to Claude Code</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Claude Code uses the same conceptual model but with different naming and extra capabilities.</strong></p>
+            <table class="data-table">
+              <thead>
+                <tr><th>Copilot Concept</th><th>Claude Code Equivalent</th><th>Migration Effort</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Custom Agent (<code>.agent.md</code>)</td><td>Subagent (<code>.claude/agents/*.md</code>)</td><td>Low: rename file, convert YAML arrays to comma strings</td></tr>
+                <tr><td><code>tools: ['edit', 'read']</code></td><td><code>tools: Edit, Read</code></td><td>Trivial: different syntax, same concept</td></tr>
+                <tr><td>Subagent orchestration</td><td>Subagent delegation via Agent tool</td><td>Low: same pattern, different tool name</td></tr>
+                <tr><td>Handoffs</td><td>No direct equivalent</td><td>Rewrite as chained subagent calls in parent prompt</td></tr>
+                <tr><td>No persistent memory</td><td><code>memory: project</code> in frontmatter</td><td>Add the field — this is an upgrade, not a migration</td></tr>
+                <tr><td>No inter-agent comms</td><td>Agent Teams (shared task list + messaging)</td><td>New capability — enable and configure team structure</td></tr>
+                <tr><td>Parallel subagents</td><td>Background subagents + forks</td><td>Similar concept, different invocation syntax</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">3. Claude Code Equivalents of Your Pipeline</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Your pipeline maps to Claude Code subagents almost directly.</strong> Example of the Dev agent in Claude Code format:</p>
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">---
+name: dev
+description: Development agent for SQLPlus, SpringBoot, and Camel
+tools: Edit, Read, Grep, Glob, Bash
+model: sonnet
+memory: project
+mcpServers:
+  - jira:
+      type: stdio
+      command: npx
+      args: ["-y", "@anthropic/mcp-jira"]
+  - gitlab:
+      type: stdio
+      command: npx
+      args: ["-y", "@anthropic/mcp-gitlab"]
+---
+
+You are a senior developer specializing in Oracle SQLPlus
+scripting, SpringBoot, and Apache Camel integration.
+[... same instructions as the Copilot version ...]
+</pre>
+            <p><strong>Bonus capabilities in Claude Code:</strong></p>
+            <ul class="item-bullets">
+              <li><strong>Persistent memory:</strong> The Dev agent remembers code patterns it learned across sessions. Over time, it becomes more familiar with your codebase.</li>
+              <li><strong>Agent Teams:</strong> Instead of a master orchestrating subagents, you can create a team where Dev, Deploy, and Test agents communicate directly via a shared task list and messaging. The Deploy agent can tell the Test agent "deployment complete, server restarted at 14:32."</li>
+              <li><strong>Hooks:</strong> Run linting after every edit, validate SQL syntax before commits, auto-format code on save — all scoped to specific agents.</li>
+              <li><strong>Forked subagents:</strong> Clone the current conversation context into a subagent. Useful when the Test agent needs full context of what was developed and deployed.</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">4. Migrating to Cursor</h3>
+          </div>
+          <div class="item-body">
+            <p><strong>Cursor uses a different approach: Rules and Agent Mode rather than agent files.</strong></p>
+            <table class="data-table">
+              <thead>
+                <tr><th>Copilot Concept</th><th>Cursor Equivalent</th><th>Migration Effort</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Custom Agent</td><td><code>.cursor/rules/*.mdc</code> files (Cursor Rules)</td><td>Medium: rewrite frontmatter to Cursor's rule format</td></tr>
+                <tr><td>Agent system prompt</td><td>Rule body in <code>.mdc</code> file</td><td>Low: copy the Markdown body directly</td></tr>
+                <tr><td>Tool restrictions</td><td>Not natively supported per-rule</td><td>Must rely on prompt instructions rather than enforcement</td></tr>
+                <tr><td>Subagent orchestration</td><td>Not available</td><td>Use Cursor's Agent Mode for single-agent multi-step work</td></tr>
+                <tr><td>MCP tools</td><td>Supported in Cursor settings</td><td>Low: same MCP servers, different config location</td></tr>
+                <tr><td>Handoffs</td><td>Not available</td><td>Manual workflow — switch rules between steps</td></tr>
+              </tbody>
+            </table>
+            <p><strong>Cursor's limitation:</strong> No native multi-agent orchestration. Cursor's "Agent Mode" is a single agent with multi-step capabilities. You can approximate your pipeline by switching between Cursor Rules manually, but there's no automated delegation between agents. For complex multi-agent pipelines, VS Code Copilot or Claude Code are stronger choices.</p>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">5. Recommended Strategy</h3>
+            <span class="item-badge">Decision</span>
+          </div>
+          <div class="item-body">
+            <p><strong>Write your agents in VS Code Copilot format (<code>.agent.md</code>) and maintain a parallel <code>.claude/agents/</code> directory.</strong></p>
+            <ul class="item-bullets">
+              <li><strong>Primary development:</strong> VS Code Copilot — best IDE integration, handoffs for human review between pipeline stages, team-shareable via repo.</li>
+              <li><strong>Heavy autonomous work:</strong> Claude Code — persistent memory, agent teams with direct messaging, background execution, git worktree isolation.</li>
+              <li><strong>Quick edits:</strong> Cursor — fast inline completions for small changes that don't need the full pipeline.</li>
+            </ul>
+            <p>Keep agent definitions in both <code>.github/agents/</code> and <code>.claude/agents/</code>. VS Code reads both. Claude Code reads <code>.claude/agents/</code>. This gives you cross-tool portability with minimal duplication.</p>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- PART 9: QUICK REFERENCE -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <section class="report-section">
+      <div class="section-header"><h2 class="section-heading">IX. Quick Reference</h2></div>
+      <div class="section-items">
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">File Structure Cheatsheet</h3>
+          </div>
+          <div class="item-body">
+<pre style="font-family: monospace; font-size: 0.82em; line-height: 1.5; white-space: pre-wrap; margin: 0.8em 0; padding: 1em; border: 1px solid rgba(0,0,0,0.1);">your-project/
+├── .github/
+│   └── agents/
+│       ├── pipeline-master.agent.md   # Coordinator
+│       ├── dev.agent.md               # Development
+│       ├── deploy.agent.md            # Deployment
+│       ├── unit-test.agent.md         # Unit Testing
+│       ├── system-test.agent.md       # System Testing
+│       └── requirements.agent.md      # Optional: Requirements
+├── .claude/
+│   └── agents/
+│       ├── dev.md                     # Claude Code format
+│       ├── deploy.md
+│       ├── unit-test.md
+│       └── system-test.md
+├── .vscode/
+│   └── mcp.json                       # MCP server configs
+└── .mcp.json                          # Claude Code MCP configs
+</pre>
+          </div>
+        </article>
+
+        <article class="report-item">
+          <div class="item-label">
+            <h3 class="item-title">Common Commands</h3>
+          </div>
+          <div class="item-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>Action</th><th>VS Code Copilot</th><th>Claude Code</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Create agent via AI</td><td><code>/create-agent</code> in chat</td><td><code>/agents</code> → Create → Generate with Claude</td></tr>
+                <tr><td>List all agents</td><td>Agent dropdown in chat panel</td><td><code>/agents</code> → Library tab</td></tr>
+                <tr><td>Run specific agent</td><td>Select from dropdown</td><td><code>@agent-name</code> or <code>claude --agent name</code></td></tr>
+                <tr><td>Debug agent config</td><td>Right-click chat → Diagnostics</td><td>Check <code>~/.claude/projects/</code> logs</td></tr>
+                <tr><td>Enable nested agents</td><td>Setting: <code>chat.subagents.allowInvocationsFromSubagents</code></td><td>Not applicable (flat hierarchy)</td></tr>
+                <tr><td>Enable agent teams</td><td>Not available</td><td><code>CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+  </main>
+
+</div></div>
+
+<!-- Settings panel (app.js populates this dynamically) -->
+<div class="settings-wrap">
+  <div class="settings-panel" id="settingsPanel">
+    <div class="settings-header">Customize Report</div>
+    <div class="settings-swatches" id="settingsSwatches"></div>
+    <div class="settings-fonts" id="settingsFonts"></div>
+  </div>
+  <button class="settings-btn" id="settingsBtn" title="Customize">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+  </button>
+</div>
+
+<script id="report-data" type="application/json">{"date":"2026-05-27T09:07:54Z","colorIndex":7,"fontIndex":2}</script>
+<script src="app.js"></script>
+</body>
+</html>
